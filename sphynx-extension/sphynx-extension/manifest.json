@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Sphynx Server IDs",
+  "version": "0.1",
+  "description": "Shows each server's ID on Roblox game pages.",
+  "content_scripts": [
+    {
+      "matches": ["https://www.roblox.com/*"],
+      "js": ["content.js"],
+      "world": "MAIN",
+      "run_at": "document_idle"
+    }
+  ]
+}
