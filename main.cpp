@@ -445,6 +445,7 @@ void menu() {
     }
 }
 
+#ifndef SPHYNX_GUI  // gui.cpp has its own starting point
 int wmain(int argc, wchar_t* argv[]) {
     if (argc == 1) {
         menu();
@@ -462,3 +463,4 @@ int wmain(int argc, wchar_t* argv[]) {
     }
     return 1;
 }
+#endif

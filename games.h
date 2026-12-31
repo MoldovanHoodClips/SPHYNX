@@ -43,7 +43,7 @@ void rejoin() {
             return;
         }
     }
-    std::cout << "No server found in Roblox's logs yet.\n";
+    throw std::runtime_error("No server found in Roblox's logs yet");
 }
 
 struct Game {
