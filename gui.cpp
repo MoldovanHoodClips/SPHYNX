@@ -1,6 +1,8 @@
 // Sphynx in a window. It reuses all the code from the menu version.
 #define SPHYNX_GUI
 #include "main.cpp"
+#include "profiles.h"
+#include "playtime.h"
 
 #include <commdlg.h>
 #include <objidl.h>
@@ -36,6 +38,7 @@ HBRUSH backgroundBrush, fieldBrush;
 enum { LAUNCH = 1, REJOIN, CURSOR_LIST, FONT_LIST, RESTORE,
        SMOOTHING, TEXTURES, LEVEL, ENGINE, NO_GRASS, GRAY_SKY,  // FastFlags
        SLOT, LINK, NAME, SAVE_GAME,
+       CURSOR_APPLY, FONT_APPLY, PLAYTIME, PROFILE, PROFILE_LOAD, PROFILE_SAVE,
        GAME };  // games are GAME, GAME+1, GAME+2
 
 std::vector<fs::path> cursors, fonts;
@@ -44,6 +47,10 @@ HWND cursorList, fontList;
 HWND smoothing, textures, level, engine, noGrass, graySky;
 HWND slotList, linkBox, nameBox, gameButtons[3];
 const char* ENGINES[] = {"D3D11", "Vulkan", "OpenGL"};
+HWND profileList, totalLabel;
+fs::path cursorFile, fontFile;  // what is being previewed, empty for Roblox default
+Gdiplus::Bitmap* cursorImage = nullptr;
+Gdiplus::PrivateFontCollection* previewFonts = nullptr;
 Gdiplus::Image* logo = nullptr;
 const int LOGO = 110;  // room at the top for the logo
 
@@ -75,6 +82,26 @@ void paint(HWND window) {
         Gdiplus::Graphics graphics(screen);
         graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
         graphics.DrawImage(logo, 290, 10, 100, 100);
+    }
+    {
+        Gdiplus::Graphics graphics(screen);
+        Gdiplus::SolidBrush box(Gdiplus::Color(255, 90, 90, 100));  // gray shows light and dark cursors
+        Gdiplus::SolidBrush ink(Gdiplus::Color(255, 235, 235, 240));
+        graphics.FillRectangle(&box, 20, LOGO + 144, 90, 90);
+
+        if (cursorImage && cursorImage->GetLastStatus() == Gdiplus::Ok) {
+            int width = std::min<int>(cursorImage->GetWidth(), 90);
+            int height = std::min<int>(cursorImage->GetHeight(), 90);
+            graphics.DrawImage(cursorImage, 20 + (90 - width) / 2, LOGO + 144 + (90 - height) / 2, width, height);
+        }
+
+        Gdiplus::FontFamily family;
+        int found = 0;
+        if (previewFonts) previewFonts->GetFamilies(1, &family, &found);
+        Gdiplus::FontFamily plain(L"Segoe UI");
+        Gdiplus::Font sample(found ? &family : &plain, 22, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+        const wchar_t* words = fontFile.empty() ? L"Roblox default" : found ? L"Sphynx 123 abc" : L"No preview";
+        graphics.DrawString(words, -1, &sample, Gdiplus::PointF(125.0f, LOGO + 174.0f), &ink);
     }
     EndPaint(window, &paintInfo);
 }
@@ -118,18 +145,8 @@ bool checked(HWND box) {
     return SendMessageW(box, BM_GETCHECK, 0, 0) == BST_CHECKED;
 }
 
-void buildFlags(HWND window) {
-    add(window, L"STATIC", L"FastFlags", 0, 0, 360, LOGO + 0, 200, 18);
-    std::vector<std::wstring> levels;
-    for (int i = 1; i <= 21; ++i) levels.push_back(std::to_wstring(i));
-    smoothing = flagList(window, L"Anti-aliasing", SMOOTHING, LOGO + 20, {L"1", L"2", L"4"});
-    textures = flagList(window, L"Texture quality", TEXTURES, LOGO + 56, {L"0", L"1", L"2", L"3"});
-    level = flagList(window, L"Graphics level", LEVEL, LOGO + 92, levels);
-    engine = flagList(window, L"Graphics engine", ENGINE, LOGO + 128, {L"Direct3D 11", L"Vulkan", L"OpenGL"});
-    noGrass = checkBox(window, L"Turn off grass", NO_GRASS, LOGO + 164);
-    graySky = checkBox(window, L"Gray sky", GRAY_SKY, LOGO + 190);
-
-    // Show what is already saved.
+// Show what is already saved.
+void showFlags() {
     Flags flags = loadFlags();
     const std::string samples = flags["FIntDebugForceMSAASamples"];
     select(smoothing, samples == "1" ? 1 : samples == "2" ? 2 : samples == "4" ? 3 : 0);
@@ -145,8 +162,22 @@ void buildFlags(HWND window) {
     for (int i = 0; i < 3; ++i) {
         if (flags["FFlagDebugGraphicsPrefer" + std::string(ENGINES[i])] == "True") select(engine, i + 1);
     }
-    if (flags["FIntFRMMaxGrassDistance"] == "0") SendMessageW(noGrass, BM_SETCHECK, BST_CHECKED, 0);
-    if (flags["FFlagDebugSkyGray"] == "True") SendMessageW(graySky, BM_SETCHECK, BST_CHECKED, 0);
+    SendMessageW(noGrass, BM_SETCHECK, flags["FIntFRMMaxGrassDistance"] == "0" ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(graySky, BM_SETCHECK, flags["FFlagDebugSkyGray"] == "True" ? BST_CHECKED : BST_UNCHECKED, 0);
+}
+
+void buildFlags(HWND window) {
+    add(window, L"STATIC", L"FastFlags", 0, 0, 360, LOGO + 0, 200, 18);
+    std::vector<std::wstring> levels;
+    for (int i = 1; i <= 21; ++i) levels.push_back(std::to_wstring(i));
+    smoothing = flagList(window, L"Anti-aliasing", SMOOTHING, LOGO + 20, {L"1", L"2", L"4"});
+    textures = flagList(window, L"Texture quality", TEXTURES, LOGO + 56, {L"0", L"1", L"2", L"3"});
+    level = flagList(window, L"Graphics level", LEVEL, LOGO + 92, levels);
+    engine = flagList(window, L"Graphics engine", ENGINE, LOGO + 128, {L"Direct3D 11", L"Vulkan", L"OpenGL"});
+    noGrass = checkBox(window, L"Turn off grass", NO_GRASS, LOGO + 164);
+    graySky = checkBox(window, L"Gray sky", GRAY_SKY, LOGO + 190);
+
+    showFlags();
 }
 
 // Rebuild the saved flags from what the controls show.
@@ -242,7 +273,8 @@ void build(HWND window) {
     add(window, L"BUTTON", L"Rejoin last server", BS_OWNERDRAW, REJOIN, 175, LOGO + 20, 145, 36);
 
     add(window, L"STATIC", L"Cursor", 0, 0, 20, LOGO + 76, 60, 20);
-    cursorList = add(window, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, CURSOR_LIST, 90, LOGO + 72, 230, 200);
+    cursorList = add(window, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, CURSOR_LIST, 90, LOGO + 72, 160, 200);
+    add(window, L"BUTTON", L"Apply", BS_OWNERDRAW, CURSOR_APPLY, 260, LOGO + 72, 60, 24);
     SetWindowTheme(cursorList, L"DarkMode_CFD", nullptr);
     cursors = findPresets();
     for (const auto& preset : cursors) addChoice(cursorList, preset.filename().wstring());
@@ -250,24 +282,25 @@ void build(HWND window) {
     addChoice(cursorList, L"Roblox default");
 
     add(window, L"STATIC", L"Font", 0, 0, 20, LOGO + 112, 60, 20);
-    fontList = add(window, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, FONT_LIST, 90, LOGO + 108, 230, 200);
+    fontList = add(window, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, FONT_LIST, 90, LOGO + 108, 160, 200);
+    add(window, L"BUTTON", L"Apply", BS_OWNERDRAW, FONT_APPLY, 260, LOGO + 108, 60, 24);
     SetWindowTheme(fontList, L"DarkMode_CFD", nullptr);
     fonts = findFonts();
     for (const auto& font : fonts) addChoice(fontList, font.stem().wstring());
     addChoice(fontList, L"My own file...");
     addChoice(fontList, L"Roblox default");
 
-    add(window, L"STATIC", L"My games", 0, 0, 20, LOGO + 154, 100, 20);
+    add(window, L"STATIC", L"My games", 0, 0, 20, LOGO + 254, 100, 20);
     games = loadGames();
     for (int i = 0; i < 3; ++i) {
         bool empty = games[i].place.empty();
         std::wstring name = empty ? L"(empty)" : std::wstring(games[i].name.begin(), games[i].name.end());
-        HWND button = add(window, L"BUTTON", name, BS_OWNERDRAW, GAME + i, 20, LOGO + 176 + i * 36, 300, 30);
+        HWND button = add(window, L"BUTTON", name, BS_OWNERDRAW, GAME + i, 20, LOGO + 276 + i * 36, 300, 30);
         if (empty) EnableWindow(button, FALSE);
         gameButtons[i] = button;
     }
 
-    add(window, L"BUTTON", L"Restore originals", BS_OWNERDRAW, RESTORE, 20, LOGO + 296, 300, 30);
+    add(window, L"BUTTON", L"Restore originals", BS_OWNERDRAW, RESTORE, 20, LOGO + 396, 300, 30);
 }
 
 // Waiting for Roblox (for Discord) runs on a second thread, so the window stays usable.
@@ -281,32 +314,123 @@ void startRoblox() {
     }).detach();
 }
 
-void changeCursor(HWND window) {
-    std::size_t choice = static_cast<std::size_t>(SendMessageW(cursorList, CB_GETCURSEL, 0, 0));
+void clearCursorPreview() {
+    delete cursorImage;
+    cursorImage = nullptr;
+}
+
+void clearFontPreview() {
+    delete previewFonts;
+    previewFonts = nullptr;
+}
+
+void previewCursor(HWND window) {
+    std::size_t choice = static_cast<std::size_t>(selected(cursorList));
+    clearCursorPreview();
+    cursorFile.clear();
     if (choice < cursors.size()) {
-        setCursorPreset(findRoblox(), cursors[choice]);
+        cursorFile = cursors[choice] / "ArrowCursor.png";
     } else if (choice == cursors.size()) {
-        std::wstring file = pickFile(window, L"PNG images\0*.png\0");
-        if (file.empty()) return;
-        setCursor(findRoblox(), file);
-    } else {
-        defaultCursor(findRoblox());
+        cursorFile = pickFile(window, L"PNG images\0*.png\0");
+        if (cursorFile.empty()) select(cursorList, -1);
     }
+    if (!cursorFile.empty()) cursorImage = new Gdiplus::Bitmap(cursorFile.c_str());
+    InvalidateRect(window, nullptr, TRUE);
+}
+
+void previewFont(HWND window) {
+    std::size_t choice = static_cast<std::size_t>(selected(fontList));
+    clearFontPreview();
+    fontFile.clear();
+    if (choice < fonts.size()) {
+        fontFile = fonts[choice];
+    } else if (choice == fonts.size()) {
+        fontFile = pickFile(window, L"Fonts\0*.ttf;*.otf\0");
+        if (fontFile.empty()) select(fontList, -1);
+    }
+    if (!fontFile.empty()) {
+        previewFonts = new Gdiplus::PrivateFontCollection();
+        previewFonts->AddFontFile(fontFile.c_str());
+    }
+    InvalidateRect(window, nullptr, TRUE);
+}
+
+void applyCursor(HWND window) {
+    int choice = selected(cursorList);
+    if (choice < 0) return;
+    std::size_t index = static_cast<std::size_t>(choice);
+    if (index < cursors.size()) setCursorPreset(findRoblox(), cursors[index]);
+    else if (index == cursors.size()) setCursor(findRoblox(), cursorFile);
+    else defaultCursor(findRoblox());
     MessageBoxW(window, L"Cursor changed. Restart Roblox to see it.", L"Sphynx", MB_OK);
 }
 
-void changeFont(HWND window) {
-    std::size_t choice = static_cast<std::size_t>(SendMessageW(fontList, CB_GETCURSEL, 0, 0));
-    if (choice < fonts.size()) {
-        setFont(findRoblox(), fonts[choice]);
-    } else if (choice == fonts.size()) {
-        std::wstring file = pickFile(window, L"Fonts\0*.ttf;*.otf\0");
-        if (file.empty()) return;
-        setFont(findRoblox(), file);
-    } else {
-        defaultFont(findRoblox());
-    }
+void applyFont(HWND window) {
+    int choice = selected(fontList);
+    if (choice < 0) return;
+    if (fontFile.empty()) defaultFont(findRoblox());
+    else setFont(findRoblox(), fontFile);
     MessageBoxW(window, L"Font changed. Restart Roblox to see it.", L"Sphynx", MB_OK);
+}
+
+// Total time, and your five most played places.
+void showPlaytime(HWND window) {
+    Sessions sessions = updatePlaytime();
+    std::map<std::string, long long> byPlace;
+    for (const auto& entry : sessions) byPlace[entry.second.place] += entry.second.seconds;
+
+    std::vector<std::pair<long long, std::string>> top;
+    for (const auto& [place, seconds] : byPlace) top.push_back({seconds, place});
+    std::sort(top.rbegin(), top.rend());
+    if (top.size() > 5) top.resize(5);
+
+    std::wstring text = L"Total: " + duration(totalSeconds(sessions)) + L"\n\n";
+    for (const auto& [seconds, place] : top) {
+        std::string name = gameName(place);  // asks Roblox, so it needs internet
+        if (name == "a game") name = "Place " + place;
+        wchar_t wide[256] = L"";
+        MultiByteToWideChar(CP_UTF8, 0, name.c_str(), -1, wide, 255);
+        text += std::wstring(wide) + L":  " + duration(seconds) + L"\n";
+    }
+    SetWindowTextW(totalLabel, (L"Total: " + duration(totalSeconds(sessions))).c_str());
+    InvalidateRect(window, nullptr, TRUE);
+    MessageBoxW(window, text.c_str(), L"Playtime", MB_OK);
+}
+
+void buildPlaytime(HWND window) {
+    add(window, L"BUTTON", L"Playtime", BS_OWNERDRAW, PLAYTIME, 520, 35, 140, 30);
+    std::wstring total = L"Total: " + duration(totalSeconds(updatePlaytime()));
+    totalLabel = add(window, L"STATIC", total, SS_CENTER, 0, 520, 72, 140, 20);
+}
+
+void fillProfiles() {
+    SendMessageW(profileList, CB_RESETCONTENT, 0, 0);
+    for (const auto& name : listProfiles()) addChoice(profileList, name);
+}
+
+void buildProfiles(HWND window) {
+    add(window, L"STATIC", L"Profile", 0, 0, 20, LOGO + 450, 60, 20);
+    profileList = add(window, L"COMBOBOX", L"", CBS_DROPDOWN | WS_VSCROLL, PROFILE, 90, LOGO + 446, 230, 200);
+    SetWindowTheme(profileList, L"DarkMode_CFD", nullptr);
+    add(window, L"BUTTON", L"Load", BS_OWNERDRAW, PROFILE_LOAD, 360, LOGO + 445, 140, 28);
+    add(window, L"BUTTON", L"Save current as this", BS_OWNERDRAW, PROFILE_SAVE, 520, LOGO + 445, 140, 28);
+    fillProfiles();
+}
+
+void useProfile(HWND window, bool save) {
+    wchar_t typed[64] = L"";
+    GetWindowTextW(profileList, typed, 64);
+    std::wstring name = typed;
+    if (save) {
+        saveProfile(name);
+        fillProfiles();
+        SetWindowTextW(profileList, name.c_str());
+        MessageBoxW(window, L"Profile saved.", L"Sphynx", MB_OK);
+    } else {
+        loadProfile(name);
+        showFlags();
+        MessageBoxW(window, L"Profile loaded. Restart Roblox to see it.", L"Sphynx", MB_OK);
+    }
 }
 
 // Windows calls this whenever something happens to the window.
@@ -338,8 +462,13 @@ LRESULT CALLBACK handle(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
     try {
         if (id == LAUNCH) startRoblox();
         else if (id == REJOIN) rejoin();
-        else if (id == CURSOR_LIST && event == CBN_SELCHANGE) changeCursor(window);
-        else if (id == FONT_LIST && event == CBN_SELCHANGE) changeFont(window);
+        else if (id == CURSOR_LIST && event == CBN_SELCHANGE) previewCursor(window);
+        else if (id == CURSOR_APPLY) applyCursor(window);
+        else if (id == FONT_LIST && event == CBN_SELCHANGE) previewFont(window);
+        else if (id == FONT_APPLY) applyFont(window);
+        else if (id == PLAYTIME) showPlaytime(window);
+        else if (id == PROFILE_LOAD) useProfile(window, false);
+        else if (id == PROFILE_SAVE) useProfile(window, true);
         else if (id >= SMOOTHING && id <= ENGINE && event == CBN_SELCHANGE) changeFlags();
         else if (id == NO_GRASS || id == GRAY_SKY) changeFlags();
         else if (id == SAVE_GAME) saveSlot();
@@ -368,8 +497,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     fieldBrush = CreateSolidBrush(FIELD);
     RegisterClassW(&type);
 
-    // Work out the outer size that leaves 680 x 515 inside the borders.
-    RECT size{0, 0, 680, LOGO + 405};
+    // Work out the outer size that leaves 680 x 595 inside the borders.
+    RECT size{0, 0, 680, LOGO + 485};
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     AdjustWindowRect(&size, style, FALSE);
     HWND window = CreateWindowW(type.lpszClassName, L"Sphynx", style, CW_USEDEFAULT, CW_USEDEFAULT,
@@ -379,6 +508,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     build(window);
     buildFlags(window);
     buildGameEditor(window);
+    buildProfiles(window);
+    try {
+        buildPlaytime(window);
+    } catch (const std::exception& error) {
+        MessageBoxA(window, error.what(), "Sphynx", MB_ICONERROR);
+    }
     loadLogo(window);
     ShowWindow(window, show);
 
@@ -388,6 +523,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         DispatchMessageW(&message);
     }
     delete logo;  // must happen before GDI+ shuts down
+    clearCursorPreview();
+    clearFontPreview();
     Gdiplus::GdiplusShutdown(gdiplus);
     return 0;
 }
