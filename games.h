@@ -70,27 +70,30 @@ void saveGames(const std::vector<Game>& games) {
 }
 
 // Accepts a place ID or a game page link.
-void setGame(std::vector<Game>& games, std::size_t slot) {
-    std::cout << "Paste the game's link or place ID: ";
-    std::wstring answer;
-    std::getline(std::wcin, answer);
-    std::size_t start = answer.find(L"/games/");
+void storeGame(std::vector<Game>& games, std::size_t slot, std::wstring link, const std::wstring& name) {
+    std::size_t start = link.find(L"/games/");
     if (start != std::wstring::npos) {
-        answer = answer.substr(start + 7);
-        answer = answer.substr(0, answer.find_first_not_of(L"0123456789"));
+        link = link.substr(start + 7);
+        link = link.substr(0, link.find_first_not_of(L"0123456789"));
     }
-    if (!isNumber(answer)) throw std::runtime_error("That is not a game link or place ID");
+    if (!isNumber(link)) throw std::runtime_error("That is not a game link or place ID");
 
-    std::cout << "Name it: ";
-    std::wstring name;
-    std::getline(std::wcin, name);
     std::string plain;
     for (wchar_t letter : name) {
         if (letter >= 32 && letter < 127) plain += static_cast<char>(letter);
     }
-    std::string place(answer.begin(), answer.end());
+    std::string place(link.begin(), link.end());
     games[slot] = {place, plain.empty() ? place : plain};
     saveGames(games);
+}
+
+void setGame(std::vector<Game>& games, std::size_t slot) {
+    std::cout << "Paste the game's link or place ID: ";
+    std::wstring link, name;
+    std::getline(std::wcin, link);
+    std::cout << "Name it: ";
+    std::getline(std::wcin, name);
+    storeGame(games, slot, link, name);
     std::cout << "Saved.\n";
 }
 
